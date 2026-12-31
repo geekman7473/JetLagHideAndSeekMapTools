@@ -3,7 +3,8 @@
 name: Map files
 on:
   schedule:
-    - cron: '23 2 3 * *'
+    - cron: '23 9 30 * *' # UTC, so it is the 30th in America as well
+    - cron: '23 9 28 2 *' # February has no 30th
   workflow_dispatch:
     inputs:
       regions:
