@@ -1,6 +1,6 @@
 // Turns map data into the places that Matching and Measuring questions ask about.
 import * as S from './sources.js';
-import { coverBoxes, joinBoxes, boundsOf } from './area.js';
+import { KM_PER_DEG, coverBoxes, growBoxes, boundsOf } from './area.js';
 import { CATEGORIES } from './categories.js';
 import { Shapes, cut } from './shapes.js';
 import { loadSeas } from './seas.js';
@@ -8,7 +8,6 @@ import { readable, prepareFor, romanise, isLatin, isJapanese } from './names.js'
 import { toVec, distanceM, EARTH_M } from './geo.js';
 
 const EDGE_M = 300; // a border or shore this close to the play area counts as in it
-const KM_PER_DEG = 111.195;
 
 /* ---------- Boxes and lines ---------- */
 
@@ -24,10 +23,6 @@ export function thin(pts, m) {
   return out;
 }
 
-const grow = (boxes, km, max) => joinBoxes(boxes.map((b) => {
-  const dy = km / KM_PER_DEG, dx = dy / Math.cos(Math.min(80, Math.max(Math.abs(b.s), Math.abs(b.n))) * Math.PI / 180);
-  return { s: Math.max(-89, b.s - dy), w: Math.max(-180, b.w - dx), n: Math.min(89, b.n + dy), e: Math.min(180, b.e + dx) };
-}), max);
 export const spanKm = (boxes) => Math.max(...boxes.map((b) => distanceM([b.s, b.w], [b.n, b.e]))) / 1000;
 
 /* ---------- Names ---------- */
@@ -72,9 +67,9 @@ const far = (run) => ({ ...run, beyond: true }), here = (run) => run;
 /** Loads with `get(boxes, far)`, looking further out until nothing nearer that `fits` can have been missed.
  *  `far` marks a request that must be complete outside the play area too. */
 async function widen(cat, area, outside, get, fits = () => true) {
-  if (!outside) return get(grow(area.boxes, EDGE_M / 1000), here);
+  if (!outside) return get(growBoxes(area.boxes, EDGE_M / 1000), here);
   for (let km = cat.margin; ;) {
-    const places = await get(grow(area.boxes, km), far);
+    const places = await get(growBoxes(area.boxes, km), far);
     if (km >= cat.most) return places;
     const shapes = new Shapes(places.filter((p) => !p.doubt && fits(p)));
     const furthest = Math.max(...area.samples.map((p) => shapes.reach(toVec(p)))) * EARTH_M / 1000 * 1.1;
@@ -115,11 +110,13 @@ export function merge(places) {
 /** Joins [{ name, detail, doubt, parts, lines, closed, sea, key }] into one place per key. */
 function gather(pieces, area, outside, tolerance) {
   const all = new Map();
+  // Rocks and ponds smaller than the tolerance shrink to a single point, which is no line to measure to.
+  const drawn = (list) => list.filter((x) => x.length > 1).map((x) => thin(x, tolerance)).filter(([a, ...rest]) => rest.some((p) => p[0] !== a[0] || p[1] !== a[1]));
   for (const p of pieces) {
-    const parts = p.parts.filter((x) => x.length > 1).map((x) => thin(x, tolerance));
+    const parts = drawn(p.parts);
     const old = all.get(p.key);
     if (old) old.parts.push(...parts);
-    else all.set(p.key, { ...p, id: p.key, parts, ...(p.lines && { lines: p.lines.filter((x) => x.length > 1).map((x) => thin(x, tolerance)) }) });
+    else all.set(p.key, { ...p, id: p.key, parts, ...(p.lines && { lines: drawn(p.lines) }) });
   }
   const places = [...all.values()].filter((p) => p.parts.length);
   for (const p of places) { delete p.key; p.inside = area.touches(p); }
@@ -209,7 +206,7 @@ const loadWater = (cat, area, outside, least, run) => widen(cat, area, outside, 
   const pond = area.km > 150 ? 50_000 : 0;
   const [found, sea] = await Promise.all([
     S.water(boxes, pond, BAY_MOST, scope(run)).then(withNames),
-    S.coast(grow(boxes, 10), scope(run)), // far enough to tell land from sea throughout
+    S.coast(growBoxes(boxes, 10), scope(run)), // far enough to tell land from sea throughout
   ]);
   const ways = found.filter((x) => !(x.tags.tunnel && x.tags.waterway)).map((x) => ({ ...x,
     kind: (x.tags.water ?? x.tags.waterway ?? (x.tags.natural === 'water' ? '' : x.tags.natural)).replace(/_/g, ' ') }));
@@ -288,7 +285,7 @@ export function bySea(lines, shapes) {
 
 /** Named islands, large first. Everything else is the mainland. */
 const loadIslands = async (cat, area, run) => {
-  const list = await withNames(await S.islands(grow(area.boxes, EDGE_M / 1000), run));
+  const list = await withNames(await S.islands(growBoxes(area.boxes, EDGE_M / 1000), run));
   return gather(list.map((x) => ({ closed: x.closed, parts: x.parts, key: x.id, name: x.name, detail: 'island', doubt: '' })), area, false, fineness(area));
 };
 
@@ -299,7 +296,7 @@ const REACH_KM = 0.5; // how far from a street its own band can extend
 /** Named streets near a point, one entry per name. */
 async function loadStreetsNear(pos, area, run) {
   for (const km of [0.25, 1, 4]) {
-    const ways = await withNames(await S.streets(grow([{ s: pos[0], n: pos[0], w: pos[1], e: pos[1] }], km), run));
+    const ways = await withNames(await S.streets(growBoxes([{ s: pos[0], n: pos[0], w: pos[1], e: pos[1] }], km), run));
     if (ways.length) return gather(ways.map((x) => ({ parts: x.parts, closed: false, key: x.tags.name, name: x.name, detail: '', doubt: '' })), area, true, 1);
   }
   return [];
@@ -307,7 +304,7 @@ async function loadStreetsNear(pos, area, run) {
 
 /** One street from end to end (`mine`), and the other streets along it. */
 async function loadStreet(name, pos, area, run) {
-  const parts = await S.street(name, grow(area.boxes, 1), run);
+  const parts = await S.street(name, growBoxes(area.boxes, 1), run);
   if (!parts.length) throw new Error(`${name} was not found`);
   // Another town may have a street of the same name: keep what connects, over gaps up to 300 m.
   const mine = [], rest = [...parts], from = new Shapes(parts.map((p) => ({ parts: [p] }))).nearest(pos).index;
@@ -323,7 +320,7 @@ async function loadStreet(name, pos, area, run) {
     const y = Math.floor(lat / step), x = Math.floor(lng / step);
     tiles.set(`${y},${x}`, { s: y * step, n: (y + 1) * step, w: x * step, e: (x + 1) * step });
   }
-  const ways = await withNames(await S.streets(grow([...tiles.values()], REACH_KM, 20), run));
+  const ways = await withNames(await S.streets(growBoxes([...tiles.values()], REACH_KM, 20), run));
   const others = ways.filter((x) => x.tags.name !== name).map((x) => ({ parts: x.parts, closed: false, key: x.tags.name, name: x.name, detail: '', doubt: '' }));
   return [{ id: name, name, parts: mine, closed: false, inside: true, mine: true }, ...gather(others, area, true, 1)];
 }

@@ -17,48 +17,25 @@ concurrency:
   group: map-files
 
 jobs:
-  plan:
-    runs-on: ubuntu-24.04
-    outputs:
-      jobs: ${{ steps.plan.outputs.jobs }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - id: plan
-        env:
-          WANTED: ${{ inputs.regions }}
-        run: |
-          jobs=$(node tools/plan.mjs "$WANTED")
-          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
-
   build:
-    needs: plan
-    name: Build ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      max-parallel: 5 # the downloads come from one free server
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
       - env:
-          REGIONS: ${{ matrix.regions }}
-        run: node --max-old-space-size=12000 tools/build.mjs built $REGIONS
+          REGIONS: ${{ inputs.regions }}
+        run: node tools/build.mjs built $REGIONS
       - if: ${{ !cancelled() }} # keep the regions that did work
         uses: actions/upload-artifact@v7
         with:
-          name: regions-${{ matrix.number }}
+          name: regions
           path: built
-          retention-days: 1
+          retention-days: 5
           compression-level: 0
+          if-no-files-found: error
 
   publish:
     needs: build
@@ -74,8 +51,7 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@v8
         with:
-          pattern: regions-*
-          merge-multiple: true
+          name: regions
           path: built
       - name: Add them to last month's files
         run: |

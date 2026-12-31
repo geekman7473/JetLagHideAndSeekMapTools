@@ -1,35 +1,52 @@
-// Reads OpenStreetMap data as osmium prints it (its "OPL" text format), and puts outlines together.
+// OpenStreetMap things as lines of text, which is how tools/planet.mjs hands them on, and puts outlines together.
 import { areaKm2 } from '../js/area.js';
 import { joinRings } from '../js/coords.js';
 
-const decode = (s) => (s.includes('%') ? s.replace(/%([0-9a-f]+)%/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16))) : s);
+const UNIT = 1e7; // positions are whole numbers of 0.0000001 degrees, as in OpenStreetMap
 
-/** One line of text as { type, id, tags } plus `pos`, `path` (read by lineOf) or `members`. */
-export function readLine(line) {
-  const out = { type: line[0], id: 0, tags: {} };
-  let lat = '', lng = '';
-  line.split(' ').forEach((field, i) => {
-    const rest = field.slice(1);
-    if (!i) out.id = +rest;
-    else if (field[0] === 'T') { for (const pair of rest ? rest.split(',') : []) { const [k, v] = pair.split('='); out.tags[decode(k)] = decode(v); } }
-    else if (field[0] === 'x') lng = rest;
-    else if (field[0] === 'y') lat = rest;
-    else if (field[0] === 'N') out.path = rest;
-    else if (field[0] === 'M') {
-      out.members = !rest ? [] : rest.split(',').map((m) => { const at = m.indexOf('@'); return { key: m.slice(0, at), role: decode(m.slice(at + 1)) }; });
-    }
-  });
-  if (lat && lng) out.pos = [+lat, +lng];
+/** A point as { type, id, tags, pos }. */
+export const nodeLine = (id, tags, lat, lng) => JSON.stringify(['n', id, tags, lat, lng]);
+/** A group. `members` are [type, id, role]; `share` is for buses, see rapidShare in pack.mjs. */
+export const relationLine = (id, tags, members, share) => JSON.stringify(['r', id, tags, members.map(([type, ref, role]) => [type + ref, role]), share]);
+/** A line. `first` and `last` are the numbers of its end nodes, `path` comes from drawPath. `tags` is JSON already. */
+export const wayLine = (id, tags, first, last, path) => `["w",${id},${tags},${first},${last}]\t${path}`;
+
+let page = Buffer.alloc(0);
+/** Positions one after the other as text: each is the step from the one before, five bits to a letter. */
+export function drawPath(lats, lngs, count) {
+  // Written to one page, as a text that grows letter by letter takes some thirty times its length in memory.
+  if (page.length < count * 16) page = Buffer.alloc(count * 32);
+  let p = 0, y = 0, x = 0;
+  const step = (n) => {
+    let v = n < 0 ? -2 * n - 1 : 2 * n;
+    for (; v >= 32; v = Math.floor(v / 32)) page[p++] = (v % 32) + 95;
+    page[p++] = v + 63;
+  };
+  for (let i = 0; i < count; i++) { step(lats[i] - y); step(lngs[i] - x); y = lats[i]; x = lngs[i]; }
+  return page.latin1Slice(0, p);
+}
+function readPath(text) {
+  const out = [];
+  let at = 0, y = 0, x = 0;
+  const step = () => {
+    let v = 0, unit = 1, c;
+    do { c = text.charCodeAt(at++) - 63; v += (c % 32) * unit; unit *= 32; } while (c >= 32);
+    return v % 2 ? -(v + 1) / 2 : v / 2;
+  };
+  while (at < text.length) out.push([(y += step()) / UNIT, (x += step()) / UNIT]);
   return out;
 }
 
-/** The points of a way, and the numbers of its first and last node. Nodes without a position are skipped. */
-function lineOf(way) {
-  const pts = [];
-  let first = null, last = null;
-  for (const [, id, lng, lat] of way.path.matchAll(/n(\d+)x(-?[\d.]+)y(-?[\d.]+)/g)) { first ??= id; last = id; pts.push([+lat, +lng]); }
-  return { pts, first, last };
+/** One of those lines as { type, id, tags } plus `pos`, or `first`, `last` and `path`, or `members` and `share`. */
+export function readLine(line) {
+  const tab = line.indexOf('\t'), [type, id, tags, a, b] = JSON.parse(tab < 0 ? line : line.slice(0, tab));
+  if (type === 'n') return { type, id, tags, pos: [a / UNIT, b / UNIT] };
+  if (type === 'w') return { type, id, tags, first: a, last: b, path: line.slice(tab + 1) };
+  return { type, id, tags, members: a.map(([key, role]) => ({ key, role })), share: b ?? null };
 }
+
+/** The points of a way, and the numbers of its first and last node. */
+const lineOf = (way) => ({ pts: readPath(way.path), first: way.first, last: way.last });
 
 /** Middle of some rings by area, holes taken off. */
 function middle(rings) {
@@ -51,7 +68,11 @@ const average = (pts) => [0, 1].map((i) => pts.reduce((n, p) => n + p[i], 0) / p
 export class Extract {
   all = new Map(); // 'n12', 'w34' or 'r56' -> element
 
-  add(line) { if (line) { const e = readLine(line); this.all.set(e.type + e.id, e); } }
+  add(line) {
+    if (!line) return;
+    const e = readLine(line), key = e.type + e.id;
+    if (this.all.get(key)?.share == null) this.all.set(key, e); // what is both a bus route and something else comes twice
+  }
   get(key) { return this.all.get(key); }
   line(key) { const way = this.all.get(key); return way?.path ? lineOf(way) : null; }
 

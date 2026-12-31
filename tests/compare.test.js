@@ -334,6 +334,15 @@ test('bodies of water: named bays, a least size, and one entry per river', async
   assert.equal(formatIn('size', 202343, 'km'), '20 hectares');
 });
 
+test('a rock too small to draw is left out of the coast', async (t) => {
+  const ways = ['-122.4 47.8,-122.4 47.6,-122.4 47.4', '-122.3 47.6,-122.3 47.600005,-122.299995 47.6,-122.3 47.6']; // the second is under a metre wide
+  t.mock.method(globalThis, 'fetch', async () => new Response(`?s\t?w\n${ways.map((w, i) => `<https://www.openstreetmap.org/way/${i + 1}>\t"LINESTRING(${w})"\n`).join('')}`));
+  setGame([{ hole: false, pts: [[47.4, -122.5], [47.8, -122.5], [47.8, -122], [47.4, -122]] }], []);
+  const q = { type: 'measuring', category: 'coast', center: [47.6, -122.31] };
+  await new Promise((done) => { prepare(q, true, done); });
+  assert.deepEqual(offered(q).map((p) => [p.name, Math.round(p.m / 100)]), [['Sea coast', 67]]);
+});
+
 test('an island between two oceans has both, and each counts by itself', async (t) => {
   // A box in the place of Puerto Rico, drawn with land on the left. The Atlantic is north of it, the Caribbean south.
   const corners = [[18, -67.2], [18, -65.6], [18.5, -65.6], [18.5, -67.2], [18, -67.2]], ring = [corners[0]];

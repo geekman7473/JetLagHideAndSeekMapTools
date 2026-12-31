@@ -3,12 +3,12 @@
 // kind of answer, so the rest of the app need not know which it was.
 //
 // `run` is { signal, note, beyond }. `beyond` asks for an answer that is complete outside the
-// play area too, which the files of the play area often cannot give.
+// play area too. That can take the files of regions near by, or the live servers.
 import * as F from './files.js';
 import * as Q from './qlever.js';
 import * as T from './transit.js';
 
-export { choose, use, megabytes, fetchAll, inUse as prepared } from './files.js';
+export { choose, around, use, megabytes, fetchAll, fetchNear, inUse as prepared } from './files.js';
 
 let skipUntil = 0; // after a failure, go straight to the backup for a while
 

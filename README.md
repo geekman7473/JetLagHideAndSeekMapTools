@@ -29,8 +29,8 @@ The two workflows in `.github/workflows` do everything on GitHub:
 
 1. Push this folder to the branch `main` of a **public** repository. Runners and Pages are free there.
 2. Under Settings > Pages, set the source to **GitHub Actions**.
-3. Under Actions, run **Map files** once. To try it first, enter a few ids from
-   `tools/regions.json`, such as `us/washington switzerland`. It publishes the site when done.
+3. Under Actions, run **Map files** once. It reads the whole planet, which takes 20 to 30 minutes
+   even for a few regions, and publishes the site when done.
 
 After that, **Map files** runs on the 28th of each month, and **Website** on every push to `main`.
 Phones only share GPS over https, which GitHub Pages provides.
@@ -44,21 +44,30 @@ Switzerland 2.5 MB.
 
 - The app picks the fewest files that hold the play area, keeps them in the browser and uses them
   until the play area is set again. A game in progress never changes under the players.
-- They come from OpenStreetMap, by way of Geofabrik's daily copies. `tools/build.mjs` cuts
-  them down with [osmium](https://osmcode.org/osmium-tool/) and packs what is left.
+- For places just outside the play area, it also fetches the `places` files of regions near by, in
+  the background: up to 115 km away, if they come to no more than 25 MB. Questions that look further,
+  or where a neighbour has no files, ask the live servers.
+- They come from OpenStreetMap's own file of the whole planet, new each week, which Amazon hosts for
+  free. It is some 100 GB, too large to store on GitHub's machines, so `tools/build.mjs` reads it over
+  the network, once, and keeps only what the app needs. It needs nothing but Node.
+- Geofabrik would have smaller files per country, but asks not to fetch the whole planet from there
+  piece by piece, and turns many of GitHub's machines away.
 - They live on the branch `regions`, which is replaced each time so that it holds only the latest
   copy. Kept in `main`, they would add their full size to the repository every month.
+- To save space, lakes and rivers may be drawn up to 20 m off, coast and islands 10 m, and borders
+  and tracks 5 m. Small ponds stay at 10 m.
 - If a region fails to build, or comes out over 30% smaller than last time, the previous files
   stay and the workflow says so.
 - `tools/regions.json` lists what is built. Remove what you do not need; the app then uses the live
   servers there.
 - Still live: named streets, which would triple the size for one rare question, ground heights,
-  the background map, and places outside the play area where they lie beyond the files.
+  the background map, and places far outside the play area.
 
-To build some yourself, install osmium-tool and run:
+To build some yourself, give it a smaller file, such as one country from
+[Geofabrik](https://download.geofabrik.de). Without `PLANET` it reads the whole planet.
 
 ```
-node tools/build.mjs regions switzerland us/washington
+PLANET=switzerland-latest.osm.pbf node tools/build.mjs regions switzerland
 node tools/index.mjs regions
 ```
 
@@ -200,7 +209,10 @@ backup servers are often busy. Places for matching and measuring questions have 
 | `js/geo.js` | Exact geometry: which zones survive the answers |
 | `js/layer.js`, `js/basemap.js` | Shading, and the English map |
 | `js/rules.js` | Question types, distances and zone sizes |
-| `tools/build.mjs`, `tools/osm.mjs`, `tools/pack.mjs` | Build a region's map files |
-| `tools/plan.mjs`, `tools/index.mjs` | Share the regions out over runners, and list the results for the app |
+| `tools/build.mjs` | Builds the map files, with the next two rows |
+| `tools/pbf.mjs`, `tools/planet.mjs` | Read OpenStreetMap's file format, and sort the planet into regions |
+| `tools/osm.mjs`, `tools/region.mjs`, `tools/pack.mjs` | Pack one region |
+| `tools/index.mjs` | Lists the results for the app |
+| `tools/regions.json`, `tools/outlines.json` | The regions, and their borders as Geofabrik draws them |
 
 Tests: `npm test` (Node 22 or later, nothing to install).

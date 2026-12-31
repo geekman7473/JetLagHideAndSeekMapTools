@@ -90,6 +90,13 @@ export function joinBoxes(list, max = 6) {
   }
 }
 
+export const KM_PER_DEG = 111.195;
+/** Boxes made larger on every side. */
+export const growBoxes = (boxes, km, max) => joinBoxes(boxes.map((b) => {
+  const dy = km / KM_PER_DEG, dx = dy / Math.cos(Math.min(80, Math.max(Math.abs(b.s), Math.abs(b.n))) * Math.PI / 180);
+  return { s: Math.max(-89, b.s - dy), w: Math.max(-180, b.w - dx), n: Math.min(89, b.n + dy), e: Math.min(180, b.e + dx) };
+}), max);
+
 /** Whether every box in `inner` lies within one box of `outer`. */
 export const boxesCover = (outer, inner) => inner.every((i) =>
   outer.some((o) => i.s >= o.s - 1e-6 && i.w >= o.w - 1e-6 && i.n <= o.n + 1e-6 && i.e <= o.e + 1e-6));

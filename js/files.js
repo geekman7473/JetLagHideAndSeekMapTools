@@ -1,6 +1,6 @@
 // Reads the map files prepared by tools/build.mjs: one folder per country, or per state or
 // province of a large one. They answer the same questions as qlever.js, in the same form.
-import { boundsOf, coverBoxes, insideTest } from './area.js';
+import { boundsOf, boxesCover, coverBoxes, growBoxes, insideTest } from './area.js';
 import { Shapes, limits } from './shapes.js';
 import { unpack, unpackNumbers, joinRings } from './coords.js';
 import { toVec, EARTH_M } from './geo.js';
@@ -10,6 +10,8 @@ import { loadFile, saveFile, keepFiles } from './store.js';
 const FORMAT = 1; // as in tools/pack.mjs
 const FOLDER = new URL('../regions/', import.meta.url);
 const PARTS = ['transit', 'bus', 'places'];
+// Regions near the play area, for places just outside it: how far to look, in steps, and how much to fetch for that.
+const NEAR_KM = [20, 50, 115], NEAR_MB = 25;
 
 /* ---------- Which files ---------- */
 
@@ -73,21 +75,59 @@ export async function choose(rings) {
   return pickRegions(list, rings, (p) => seas.insideAny(p));
 }
 
+/** Whether a line from p to q runs through a box. */
+function crosses([lat, lng], [lat2, lng2], b) {
+  let from = 0, to = 1;
+  for (const [start, step, least, most] of [[lat, lat2 - lat, b.s, b.n], [lng, lng2 - lng, b.w, b.e]]) {
+    if (!step) { if (start < least || start > most) return false; continue; }
+    const t = (least - start) / step, u = (most - start) / step;
+    from = Math.max(from, Math.min(t, u));
+    to = Math.min(to, Math.max(t, u));
+  }
+  return from <= to;
+}
+/** Whether a region has any of some boxes. */
+function reaches(region, boxes) {
+  const { parts } = outlineOf(region), near = boxes.filter((b) => meets([b])(limits(parts)));
+  if (!near.length) return false;
+  if (parts.some((ring) => ring.some((p, i) => i && near.some((b) => crosses(ring[i - 1], p, b))))) return true;
+  const shape = new Shapes([{ closed: true, parts }]);
+  return near.some((b) => shape.contains(0, [b.s, b.w]));
+}
+/** All other regions near a play area, each with the step of NEAR_KM it is within. Those without files are among them. */
+export function pickNear(list, rings, chosen) {
+  const boxes = coverBoxes(rings), out = [];
+  for (const r of list) {
+    if (chosen.some((c) => c.id === r.id) || !reaches(r, growBoxes(boxes, NEAR_KM.at(-1)))) continue;
+    out.push({ ...r, km: NEAR_KM.find((km) => reaches(r, growBoxes(boxes, km))) });
+  }
+  return { boxes: growBoxes(boxes, NEAR_KM.at(-1)), regions: out };
+}
+export async function around(rings, chosen) {
+  const list = chosen && await regions();
+  return list ? pickNear(list, rings, chosen) : null;
+}
+
 /* ---------- Fetching them ---------- */
 
 let mine = [], outlines = []; // regions in use
-const open = new Map();       // part -> its reader, or a promise of it
+let near = null;              // what `around` gave
+const have = new Set();       // regions whose places are here already
+const files = new Map();      // region and part -> what is in the file, or a promise of it
+const open = new Map();       // part and regions -> a reader, or a promise of it
 
-export function use(list) {
-  const same = JSON.stringify((list ?? []).map((r) => [r.id, r.date])) === JSON.stringify(mine.map((r) => [r.id, r.date]));
-  if (same) return;
+export function use(list, others = null) {
+  const names = (l) => JSON.stringify((l ?? []).map((r) => [r.id, r.date]));
+  if (names(list) === names(mine) && names(others?.regions) === names(near?.regions)) { near = others; return; }
   mine = list ?? [];
+  near = others;
   outlines = mine.map((r) => new Shapes([outlineOf(r)]));
-  open.clear();
-  if (mine.length) keepFiles(mine.map((r) => r.id));
+  open.clear(); files.clear(); have.clear();
+  if (mine.length) keepFiles([...mine, ...(near?.regions ?? [])].map((r) => r.id));
 }
 export const inUse = () => mine.length > 0;
 export const megabytes = (list) => list.reduce((n, r) => n + Object.values(r.bytes).reduce((a, b) => a + b, 0), 0) / 1e6;
+const placesMb = (list) => list.reduce((n, r) => n + r.bytes.places, 0) / 1e6;
 
 async function unzip(data) {
   const bytes = new Uint8Array(data);
@@ -96,15 +136,33 @@ async function unzip(data) {
   return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
 }
 
-async function load({ id, date }, part) {
+/** Gives a file's text, and keeps the file for next time. */
+async function textOf({ id, date }, part) {
   const saved = await loadFile(id, part);
-  if (saved?.date === date) return JSON.parse(await unzip(saved.data));
-  const res = await fetch(new URL(`${id}/${part}.json.gz?${date}`, FOLDER), { signal: AbortSignal.timeout(120_000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.arrayBuffer(), out = JSON.parse(await unzip(data));
-  if (out.format !== FORMAT) throw new Error('the map files are of another version');
-  await saveFile(id, part, { date, data });
-  return out;
+  let text = null;
+  if (saved?.date === date) text = await unzip(saved.data).catch(() => null);
+  if (!text) {
+    const res = await fetch(new URL(`${id}/${part}.json.gz?${date}`, FOLDER), { signal: AbortSignal.timeout(120_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.arrayBuffer();
+    text = await unzip(data); // before saving, as this fails if some of it is missing
+    await saveFile(id, part, { date, data });
+  }
+  if (part === 'places') have.add(id);
+  return text;
+}
+/** What is in a file. Each is read once, also if several readers need it. */
+function contents(region, part) {
+  const key = `${region.id} ${part}`;
+  if (!files.has(key)) {
+    const waiting = textOf(region, part).then((text) => {
+      const out = JSON.parse(text);
+      if (out.format !== FORMAT) throw new Error('the map files are of another version');
+      return out;
+    }).catch((err) => { if (files.get(key) === waiting) files.delete(key); throw err; });
+    files.set(key, waiting);
+  }
+  return files.get(key);
 }
 
 /** Whether all of some boxes is in the regions in use. */
@@ -116,20 +174,39 @@ const covers = (boxes) => boxes.every((b) => {
   return true;
 });
 
+/** The neighbours that hold the rest of some boxes. Null if some have no files, or are too much to fetch for one question. */
+function neighbours(boxes) {
+  if (!near || !boxesCover(near.boxes, boxes)) return null;
+  const list = near.regions.filter((r) => reaches(r, boxes));
+  return list.every((r) => r.date) && placesMb(list.filter((r) => !have.has(r.id))) <= NEAR_MB ? list : null;
+}
+
 /** A reader for one part of the files, or null if the live servers must answer instead. */
 export async function reader(part, boxes, run) {
-  if (!mine.length || (run.beyond && !covers(boxes))) return null;
+  if (!mine.length) return null;
+  const more = !run.beyond || covers(boxes) ? [] : part === 'places' ? neighbours(boxes) : null;
+  if (!more) return null;
+  const all = [...mine, ...more], key = [part, ...all.map((r) => r.id)].join(' ');
   // Not tied to `run.signal`: others may be waiting for the same file.
-  if (!open.has(part)) open.set(part, Promise.all(mine.map((r) => load(r, part))).then((list) => new READERS[part](list)));
-  const waiting = open.get(part);
+  if (!open.has(key)) open.set(key, Promise.all(all.map((r) => contents(r, part))).then((list) => new READERS[part](list)));
+  const waiting = open.get(key);
   try { return await waiting; } catch (err) {
-    if (open.get(part) === waiting) open.delete(part);
+    if (open.get(key) === waiting) open.delete(key);
     console.warn(`The map files could not be used (${part}).`, err);
     return null;
   }
 }
 /** Fetches everything, so that the game no longer needs the live servers. */
 export const fetchAll = (run) => Promise.all(PARTS.map((part) => reader(part, [], run)));
+/** Fetches the neighbours too, as far out as NEAR_MB allows. Can go on while the game is played. */
+export async function fetchNear() {
+  const now = near, with_ = (now?.regions ?? []).filter((r) => r.date);
+  const list = NEAR_KM.map((km) => with_.filter((r) => r.km <= km)).filter((l) => placesMb(l) <= NEAR_MB).at(-1) ?? [];
+  for (const r of list) {
+    if (near !== now) return;
+    try { await textOf(r, 'places'); } catch (err) { console.warn(`The map of ${r.name} could not be fetched.`, err); }
+  }
+}
 
 /* ---------- Reading them ---------- */
 

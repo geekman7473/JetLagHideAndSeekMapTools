@@ -34,7 +34,7 @@ const state = loadState({
 });
 // Raise this when stations are sorted differently, so that saved ones load again.
 const DATA_VERSION = 5;
-let transit = null;  // { boxes, areaKey, regions, done: {...}, stations, busStops, lines, ways, brt, busCount }
+let transit = null;  // { boxes, areaKey, regions, near, done: {...}, stations, busStops, lines, ways, brt, busCount }
 let inArea = [];     // every loaded station inside the border
 let stations = [];   // those of the enabled types: { ...station, vec, marker, status }
 let me = null;       // latest GPS fix: { pos, accuracy }
@@ -414,19 +414,27 @@ async function loadTransit(fresh = false) {
   load?.abort();
   const mine = load = new AbortController(), { signal } = mine;
   const { rings } = state.area, boxes = coverBoxes(rings), areaKey = JSON.stringify(rings);
-  let regions = transit?.regions ?? null;
+  let regions = transit?.regions ?? null, near = transit?.near ?? null;
   if (fresh || !transit) {
     progress = { text: 'Looking for map files…' };
     renderLoad();
     // Offline, go on with the files there are.
-    regions = await S.choose(rings).catch((err) => { console.warn(err); return transit?.areaKey === areaKey ? regions : null; });
+    try {
+      regions = await S.choose(rings);
+      near = await S.around(rings, regions);
+    } catch (err) {
+      console.warn(err);
+      if (transit?.areaKey !== areaKey) regions = near = null;
+    }
     if (signal.aborted) return;
   }
   if (!transit || !boxesCover(transit.boxes, boxes) || !sameFiles(transit.regions, regions)) {
     transit = { version: DATA_VERSION, boxes, regions, done: {}, stations: [], busStops: [], lines: [], ways: [], brt: [], busCount: 0 };
   } else if (transit.areaKey !== areaKey) transit.done.bus = false; // the stop count depends on the border
-  S.use(regions);
+  S.use(regions, near);
   transit.areaKey = areaKey;
+  transit.near = near;
+  if (fresh && transit.done.stations) saveTransit(transit);
   const km = spanKm(transit.boxes), { done } = transit, data = transit;
   const part = async (name, text, work) => {
     if (done[name]) return;
@@ -476,7 +484,9 @@ async function loadTransit(fresh = false) {
     console.warn(err);
     trouble = { text: `Could not load ${doing}: ${err.message}.` };
   }
-  if (load === mine) { load = null; progress = null; renderLoad(); showTransit(); }
+  if (load !== mine) return;
+  load = null; progress = null; renderLoad(); showTransit();
+  if (regions) S.fetchNear(); // for places just outside the play area; nothing waits for it
 }
 
 const loadBusStops = (part, data) => part('busStops', `Loading ${data.busCount.toLocaleString()} bus stops…`, async (run) => {
@@ -578,7 +588,7 @@ function showTransit() {
     }
   }
   C.setGame(state.area?.rings ?? null, stations, hidden ? [] : transit.lines.filter((l) => state.types[l.type]).flatMap((l) => l.parts),
-    (transit?.regions ?? []).map((r) => r.id + r.date).join());
+    [...(transit?.regions ?? []), ...(transit?.near?.regions ?? [])].filter((r) => r.date).map((r) => r.id + r.date).join());
   if (state.showLines) lineLayer.addTo(map); else lineLayer.remove();
   if (state.step === 'stations') { renderTypes(); renderLoad(); }
   refresh();

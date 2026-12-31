@@ -4,10 +4,8 @@
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { pack, slim } from '../js/coords.js';
 import { FORMAT } from './pack.mjs';
 
-const OUTLINES = 'https://download.geofabrik.de/index-v1.json';
 const MOST_MB = 950; // GitHub Pages allows 1 GB
 const [, , folder, fresh] = process.argv;
 const list = JSON.parse(readFileSync(new URL('./regions.json', import.meta.url)));
@@ -18,7 +16,7 @@ if (fresh) {
   let added = 0;
   for (const { id } of list) {
     const now = aboutOf(fresh, id), old = aboutOf(folder, id);
-    if (!now) continue;
+    if (!now || (old?.format === now.format && old.date > now.date)) continue;
     // Nobody looks at these before they go out. A region that lost much of its data is more likely broken than changed.
     if (old?.format === now.format && sizeOf(now) < sizeOf(old) * 0.7) {
       console.log(`::warning::${id} shrank from ${sizeOf(old)} to ${sizeOf(now)} bytes, so last time's files stay. To accept the new ones, delete its folder on the branch "regions" and build it again.`);
@@ -32,23 +30,19 @@ if (fresh) {
   console.log(`Added ${added} regions.`);
 }
 
-const res = await fetch(OUTLINES);
-if (!res.ok) throw new Error(`${OUTLINES}: HTTP ${res.status}`);
-const shapes = new Map((await res.json()).features.map((f) => [f.properties.id, f.geometry]));
-
+const outlines = JSON.parse(readFileSync(new URL('./outlines.json', import.meta.url)));
 const regions = list.map(({ id, name }) => {
-  const shape = shapes.get(id), made = aboutOf(folder, id);
-  if (!shape) throw new Error(`Geofabrik no longer lists ${id}. Update tools/regions.json.`);
-  const polygons = shape.type === 'Polygon' ? [shape.coordinates] : shape.coordinates;
-  const outline = polygons.flat().map((ring) => pack(slim(ring.map(([lng, lat]) => [lat, lng]), 100).slice(0, -1)));
-  return { id, name, outline, ...(made?.format === FORMAT && { date: made.date, bytes: made.bytes }) };
+  const made = aboutOf(folder, id);
+  return { id, name, outline: outlines[id], ...(made?.format === FORMAT && { date: made.date, bytes: made.bytes }) };
 });
 const text = JSON.stringify({ format: FORMAT, regions }), done = regions.filter((r) => r.date);
 writeFileSync(join(folder, 'index.json'), text);
 writeFileSync(join(folder, 'README.md'), `# Map files
 
-Made from OpenStreetMap data, © OpenStreetMap contributors, by way of Geofabrik's extracts. Available under the
-Open Database License: https://www.openstreetmap.org/copyright
+Made from OpenStreetMap data, © OpenStreetMap contributors. Available under the Open Database License:
+https://www.openstreetmap.org/copyright
+
+The world is divided into regions as Geofabrik does: https://download.geofabrik.de
 
 Built by the workflow "Map files" on the main branch, which replaces this branch each time.
 `);
