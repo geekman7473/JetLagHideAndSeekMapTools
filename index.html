@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hide + Seek Map</title>
+<meta name="description" content="Track Hide + Seek questions on a map and see which stations are still in play.">
+<meta name="theme-color" content="#1a2433">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231a2433'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23ffd43b' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%23ffd43b'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body data-step="area">
+<main id="stage">
+  <div id="map" aria-label="Map"></div>
+  <p id="hint" role="status" hidden></p>
+</main>
+
+<aside id="panel" aria-label="Game panel">
+  <nav id="steps" aria-label="Steps">
+    <button type="button" data-goto="area"><b>1</b><span>Area</span></button>
+    <button type="button" data-goto="stations"><b>2</b><span>Stations</span></button>
+    <button type="button" data-goto="play"><b>3</b><span>Play</span></button>
+    <button type="button" id="collapse" aria-label="Hide panel" aria-expanded="true" aria-controls="panel-body">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 8l5 5 5-5"/></svg></button>
+  </nav>
+  <div id="panel-body">
+
+    <!-- Step 1 -->
+    <section class="step" data-for="area">
+      <h1 id="area-title">Where are you playing?</h1>
+      <form id="find" role="search">
+        <input id="find-text" type="search" placeholder="City, county, state or country" aria-label="City, county, state or country"
+          autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="search">
+        <ul id="suggestions" hidden></ul>
+      </form>
+      <p id="area-status" class="note" role="status"></p>
+      <div id="area-tools" hidden>
+        <div id="levels" class="chips" role="group" aria-label="Size of the play area"></div>
+        <p class="note">Drag the round handles to reshape the border. Zoom in for finer ones. Drag a small dot to add a corner; right-click or hold a handle to remove it.</p>
+        <p id="huge" class="note short" hidden>This area is very large, and the free station server may not manage it. A state or a smaller country is a safer choice.</p>
+        <p id="parts" class="note" hidden></p>
+        <div class="row">
+          <button type="button" id="undo">Undo</button>
+          <button type="button" id="original">Reset border</button>
+        </div>
+      </div>
+      <button type="button" id="box" class="quiet">Use the map view as a box</button>
+      <label class="switch"><input type="checkbox" id="imperial"><i></i>
+        <span>Imperial units <small>Miles and feet. Turn off for metric.</small></span></label>
+      <div class="foot"><button type="button" id="area-done" class="primary" disabled>Use this area</button></div>
+    </section>
+
+    <!-- Step 2 -->
+    <section class="step" data-for="stations">
+      <h1>Where can the hider stay?</h1>
+      <div id="load-status" role="status"></div>
+      <div id="types" role="group" aria-label="Station types"></div>
+      <p id="manual" class="note"></p>
+      <h2>House rules</h2>
+      <fieldset class="seg" id="size"><legend>Game size</legend>
+        <label><input type="radio" name="size" value="S"><span>Small</span></label>
+        <label><input type="radio" name="size" value="M"><span>Medium</span></label>
+        <label><input type="radio" name="size" value="L"><span>Large</span></label>
+      </fieldset>
+      <label class="field">Hiding zone radius
+        <span><input id="zone" type="number" min="0.05" max="10" step="0.05" inputmode="decimal"> <span id="zone-unit"></span></span></label>
+      <label class="switch"><input type="checkbox" data-option="showZones"><i></i><span>Show hiding zones</span></label>
+      <div class="foot"><button type="button" id="start" class="primary" disabled>Start game</button></div>
+    </section>
+
+    <!-- Step 3 -->
+    <section class="step" data-for="play">
+      <h1 id="count" aria-live="polite"></h1>
+      <p id="warning" role="alert" hidden></p>
+      <div id="ask">
+        <button type="button" class="ask matching" data-ask="matching"><b>Matching</b><small>Is your nearest … the same as mine?</small></button>
+        <button type="button" class="ask measuring" data-ask="measuring"><b>Measuring</b><small>Are you closer to … than me?</small></button>
+        <button type="button" class="ask radar" data-ask="radar"><b>Radar</b><small>Are you within a distance of me?</small></button>
+        <button type="button" class="ask thermo" data-ask="thermometer"><b>Thermometer</b><small>I moved. Am I hotter or colder?</small></button>
+        <button type="button" class="ask solve" id="solve"><b>Solve</b><small>Rank the questions you have left by how evenly they split what is still in play</small></button>
+      </div>
+      <div id="composer" hidden></div>
+      <label class="switch"><input type="checkbox" data-option="showZones"><i></i>
+        <span>Show hiding zones <small id="zone-size"></small></span></label>
+      <label class="switch"><input type="checkbox" data-option="showLines"><i></i><span>Show transit lines</span></label>
+      <div>
+        <h2>Questions asked</h2>
+        <ol id="log"></ol>
+      </div>
+      <div class="row">
+        <button type="button" id="reset" class="quiet">Clear questions</button>
+        <button type="button" id="new-game" class="quiet">New game</button>
+      </div>
+    </section>
+  </div>
+</aside>
+
+<div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

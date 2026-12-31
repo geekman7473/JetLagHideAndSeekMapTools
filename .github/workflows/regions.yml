@@ -1,0 +1,112 @@
+# Builds the map files every month and puts them on the branch "regions". That branch holds
+# only the latest copy, so the repository does not grow by hundreds of megabytes a month.
+name: Map files
+on:
+  schedule:
+    - cron: '23 2 3 * *'
+  workflow_dispatch:
+    inputs:
+      regions:
+        description: 'Ids from tools/regions.json, separated by spaces. Leave empty for all.'
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: map-files
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - id: plan
+        env:
+          WANTED: ${{ inputs.regions }}
+        run: |
+          jobs=$(node tools/plan.mjs "$WANTED")
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    name: Build ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 5 # the downloads come from one free server
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+      - env:
+          REGIONS: ${{ matrix.regions }}
+        run: node --max-old-space-size=12000 tools/build.mjs built $REGIONS
+      - if: ${{ !cancelled() }} # keep the regions that did work
+        uses: actions/upload-artifact@v7
+        with:
+          name: regions-${{ matrix.number }}
+          path: built
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: regions-*
+          merge-multiple: true
+          path: built
+      - name: Add them to last month's files
+        run: |
+          mkdir files
+          found=$(git ls-remote --heads origin regions)
+          if [ -n "$found" ]; then
+            git fetch --depth 1 origin regions
+            git archive FETCH_HEAD | tar -x -C files
+          fi
+          node tools/index.mjs files built
+      - name: Replace the branch
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          export GIT_DIR="$PWD/.git" GIT_INDEX_FILE="$RUNNER_TEMP/regions-index"
+          (cd files && git --work-tree=. add --all --force .)
+          commit=$(git commit-tree "$(git write-tree)" -m "Map files of $(date +%F)")
+          git push --force origin "$commit:refs/heads/regions"
+      - name: Stay scheduled # GitHub stops schedules in repositories that see no activity for 60 days
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable regions.yml
+
+  website:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/site.yml
