@@ -32,7 +32,7 @@ The two workflows in `.github/workflows` do everything on GitHub:
 3. Under Actions, run **Map files** once. To try it first, enter a few ids from
    `tools/regions.json`, such as `us/washington switzerland`. It publishes the site when done.
 
-After that, **Map files** runs on the 30th of each month (in February on the 28th), and **Website** on every push to `main`.
+After that, **Map files** runs on the 28th of each month, and **Website** on every push to `main`.
 Phones only share GPS over https, which GitHub Pages provides.
 
 ## Map files
